@@ -1,13 +1,29 @@
 {
- "version": "0b0024b16bc8",
- "size": 5216398,
- "parts": [
-  "part1.bin",
-  "part2.bin"
+ "version": "7a1f689b78c0",
+ "packs": [
+  {
+   "name": "code.bin",
+   "zip": 1110015,
+   "size": 303481,
+   "iv": "VzXEcYi+QeH7jKwz",
+   "hash": "b48dc9791610"
+  },
+  {
+   "name": "pics.bin",
+   "size": 1768610,
+   "iv": "iJ4OnUsOBG2+pXXb",
+   "hash": "8951fd82cc92"
+  },
+  {
+   "name": "music.bin",
+   "size": 1137295,
+   "iv": "gGm65itihAL5RTUf",
+   "hash": "251ec286da0c",
+   "later": true
+  }
  ],
  "salt": "ltvQOXjjLxxLkN42mklfKg==",
  "rounds": 1000000,
- "iv": "tkdCcV6pKWMUng0a",
- "key": "RpjCef4am5EK+WldokeV+GYFT1SEFYPucVyfl5EIRolf3nKcYPkMGI4kLPDb0+Fl",
- "keyIv": "Wfds4eG5oWkpQgXY"
+ "key": "OQKjpu0l9N6+FmES2amJKJqjXrMN1LPJLJRLSdhZBsxrSZnHqSyN6wXgAK9Fl0Lu",
+ "keyIv": "Y1HimB5eTVkpdAKK"
 }

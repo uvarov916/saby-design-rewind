@@ -1,77 +1,161 @@
 'use strict';
-const $=s=>document.querySelector(s),BOX='rewind-open',root=new URL('./',location.href.split('#')[0]);
-const types={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',svg:'image/svg+xml',webp:'image/webp',png:'image/png',mp3:'audio/mpeg',woff2:'font/woff2'};
-const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+/* Сайт лежит в репозитории зашифрованным. После верного пароля эта страница скачивает его, расшифровывает
+   и открывает прямо у себя: фотографии, шрифты и код берутся из памяти, по одному с сервера ничего не грузится.
+   Скачанное остаётся в браузере, поэтому в следующий раз сайт открывается сразу. */
+(()=>{
+const $=s=>document.querySelector(s),root=new URL('./',location.href.split('#')[0]),wait=ms=>new Promise(done=>setTimeout(done,ms));
+const types={svg:'image/svg+xml',webp:'image/webp',mp3:'audio/mpeg',woff2:'font/woff2',js:'text/javascript'};
+const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)),text=b=>new TextDecoder().decode(b);
 // Пробелы вместо дефисов и большие буквы не мешают.
 const clean=s=>s.trim().toLowerCase().replace(/[\s_–—-]+/g,'-');
-const note=t=>{$('#note').textContent=t};
-/* Ключ запоминается только в этом браузере и так, что прочитать его обратно нельзя. */
-const store=(mode,act)=>new Promise((ok,no)=>{const r=indexedDB.open('rewind-key',1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onerror=()=>no(r.error);r.onsuccess=()=>{const q=act(r.result.transaction('k',mode).objectStore('k'));q.onsuccess=()=>{ok(q.result);r.result.close()};q.onerror=()=>no(q.error)}});
-const saved=()=>store('readonly',s=>s.get('key')).catch(()=>null),save=k=>store('readwrite',s=>s.put(k,'key')).catch(()=>{}),forget=()=>store('readwrite',s=>s.delete('key')).catch(()=>{});
+const say=t=>{$('#say').textContent=t},note=t=>{$('#note').textContent=t};
+let opened=false;
+
+/* Память браузера. Ключ хранится так, что прочитать его обратно нельзя, а сайт лежит зашифрованным. */
+const base=(name,store,mode,act)=>new Promise((ok,no)=>{
+ const r=indexedDB.open(name,1);r.onupgradeneeded=()=>r.result.createObjectStore(store);r.onerror=()=>no(r.error);r.onblocked=()=>no(Error('занято'));
+ r.onsuccess=()=>{const t=r.result.transaction(store,mode),q=act(t.objectStore(store));t.oncomplete=()=>{ok(q.result);r.result.close()};t.onerror=t.onabort=()=>{no(t.error);r.result.close()}}
+});
+// Если браузер молчит дольше двух секунд, обходимся без его памяти.
+const soft=p=>Promise.race([p.catch(()=>null),wait(2000).then(()=>null)]);
+const key={get:()=>soft(base('rewind-key','k','readonly',s=>s.get('key'))),put:k=>soft(base('rewind-key','k','readwrite',s=>s.put(k,'key'))),drop:()=>soft(base('rewind-key','k','readwrite',s=>s.delete('key')))};
+const box={get:n=>soft(base('rewind-box','f','readonly',s=>s.get(n))),put:(n,v)=>base('rewind-box','f','readwrite',s=>s.put(v,n)).catch(()=>null)};
+
 async function fromPassword(word,site){
  const raw=await crypto.subtle.importKey('raw',new TextEncoder().encode(clean(word)),'PBKDF2',false,['deriveKey']);
  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:bytes(site.salt),iterations:site.rounds},raw,{name:'AES-GCM',length:256},false,['decrypt'])
 }
 // Верный ли пароль, видно сразу: им закрыт ключ от сайта.
-async function siteKey(key,site){
- try{return await crypto.subtle.importKey('raw',await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(site.keyIv)},key,bytes(site.key)),'AES-GCM',false,['decrypt'])}catch{return null}
+async function siteKey(k,site){
+ try{return await crypto.subtle.importKey('raw',await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(site.keyIv)},k,bytes(site.key)),'AES-GCM',false,['decrypt'])}catch{return null}
 }
-async function download(site){
- const all=new Uint8Array(site.size),bar=$('.bar i');let at=0;$('.bar').hidden=false;
- for(const name of site.parts){
-  const r=await fetch(new URL(name+'?v='+site.version,root));if(!r.ok)throw Error('нет файла '+name);
-  const reader=r.body.getReader();
-  for(;;){const {done,value}=await reader.read();if(done)break;all.set(value,at);at+=value.length;bar.style.width=Math.max(4,100*at/site.size)+'%'}
+/* Скачивание. Если связь замолчала, соединяемся заново и продолжаем с того же места. */
+async function pull(pack,moved,fresh=''){
+ const all=new Uint8Array(pack.size);let at=0,tries=0,since=0;
+ while(at<pack.size){
+  const stop=new AbortController();let timer=0;const alive=()=>{clearTimeout(timer);timer=setTimeout(()=>stop.abort(),9000)};
+  try{
+   alive();
+   const r=await fetch(new URL(pack.name+'?v='+pack.hash+fresh,root),{signal:stop.signal,headers:at?{Range:`bytes=${at}-`}:{}});
+   if(!r.ok)throw Error('нет файла '+pack.name);
+   if(at&&r.status!==206){moved(-at);at=0}
+   if(r.body?.getReader){
+    const reader=r.body.getReader();
+    for(;;){alive();const {done,value}=await reader.read();if(done)break;if(at+value.length>pack.size)throw Error('лишнее в файле '+pack.name);all.set(value,at);at+=value.length;moved(value.length)}
+   }else{const value=new Uint8Array(await r.arrayBuffer());if(at+value.length>pack.size)throw Error('лишнее в файле '+pack.name);all.set(value,at);at+=value.length;moved(value.length)}
+   if(at<pack.size)throw Error('файл скачался не целиком')
+  }catch(e){
+   if(at-since>65536){tries=0;since=at}
+   if(++tries>4)throw e;await wait(500*tries)
+  }finally{clearTimeout(timer)}
  }
- if(at!==site.size)throw Error('файл скачался не целиком');
  return all
 }
-async function worker(){
- if(!('serviceWorker' in navigator)||!window.caches)throw Error('no-worker');
- const reg=await navigator.serviceWorker.register(new URL('sw.js',root),{scope:root.pathname,updateViaCache:'none'});
- await navigator.serviceWorker.ready;return reg
-}
-async function unlock(key,site){
- const inner=await siteKey(key,site);if(!inner)return false;
- document.body.classList.add('work');note('');$('#say').textContent='Наряжаем ёлку, это пара секунд.';
- await worker();
- const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(site.iv)},inner,await download(site));
- const head=new DataView(plain).getUint32(0),list=JSON.parse(new TextDecoder().decode(new Uint8Array(plain,4,head)));let at=4+head;
- await caches.delete(BOX);const box=await caches.open(BOX);
- for(const [name,size] of list){
-  await box.put(new URL('open/'+name,root),new Response(new Uint8Array(plain,at,size),{headers:{'Content-Type':types[name.split('.').pop()]||'application/octet-stream','Content-Length':String(size)}}));at+=size
+/* Код лежит сжатым (deflate). Распаковываем сами: у старых телефонов встроенной распаковки нет. */
+function inflate(src,size){
+ const out=new Uint8Array(size);let at=0,pos=0,hold=0,bits=0;
+ const need=n=>{while(bits<n){hold|=src[pos++]<<bits;bits+=8}const v=hold&(1<<n)-1;hold>>>=n;bits-=n;return v};
+ const tree=lens=>{const count=new Uint16Array(16),symbol=new Uint16Array(lens.length),from=new Uint16Array(17);for(const l of lens)count[l]++;count[0]=0;for(let i=1;i<16;i++)from[i+1]=from[i]+count[i];lens.forEach((l,s)=>{if(l)symbol[from[l]++]=s});return {count,symbol}};
+ const take=({count,symbol})=>{let code=0,first=0,index=0;for(let n=1;n<16;n++){code|=need(1);const c=count[n];if(code-c<first)return symbol[index+code-first];index+=c;first=first+c<<1;code<<=1}throw Error('распаковка')};
+ const lenBase=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258],lenMore=[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+ const farBase=[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577],farMore=[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13],order=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+ for(let last=0;!last;){
+  last=need(1);const kind=need(2);
+  if(kind===0){hold=bits=0;const n=src[pos]|src[pos+1]<<8;pos+=4;out.set(src.subarray(pos,pos+n),at);at+=n;pos+=n;continue}
+  let main,far;
+  if(kind===1){main=tree(Uint8Array.from({length:288},(_,i)=>i<144?8:i<256?9:i<280?7:8));far=tree(new Uint8Array(30).fill(5))}
+  else{
+   const a=need(5)+257,b=need(5)+1,c=need(4)+4,small=new Uint8Array(19),lens=new Uint8Array(a+b);for(let i=0;i<c;i++)small[order[i]]=need(3);const t=tree(small);
+   for(let i=0;i<a+b;){const s=take(t);if(s<16){lens[i++]=s;continue}const v=s===16?lens[i-1]:0;let n=s===16?3+need(2):s===17?3+need(3):11+need(7);while(n--)lens[i++]=v}
+   main=tree(lens.slice(0,a));far=tree(lens.slice(a))
+  }
+  for(;;){const s=take(main);if(s<256){out[at++]=s;continue}if(s===256)break;const n=lenBase[s-257]+need(lenMore[s-257]),f=take(far),d=farBase[f]+need(farMore[f]);for(let i=0;i<n;i++,at++)out[at]=out[at-d]}
  }
- await save(key);await box.put(new URL('open/version',root),new Response(site.version));
- // В ссылке с ключом может стоять страница, которую надо открыть: #k=пароль&to=/ratings
- const hash=location.hash.startsWith('#k=')?'#'+(location.hash.split('&to=')[1]||'/'):location.hash;
- try{sessionStorage.setItem('rewind-opened',Date.now())}catch{}
- history.replaceState(null,'',root.pathname+hash);location.reload();return true
+ if(at!==size)throw Error('распаковка');return out
 }
-function failed(e){
- document.body.classList.remove('work');$('.bar').hidden=true;$('#pass').disabled=$('form button').disabled=false;$('#say').textContent='Сайт для своих. Введи пароль, и праздник откроется.';
- note(e.message==='no-worker'?'В этом режиме браузера сайт не откроется. Попробуй обычное окно, не приватное.':'Не получилось открыть. Проверь интернет и попробуй ещё раз.')
+async function unpack(inner,pack,data){
+ let plain=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(pack.iv)},inner,data));if(pack.zip)plain=inflate(plain,pack.zip);
+ const head=new DataView(plain.buffer,plain.byteOffset).getUint32(0),files={};let at=4+head;
+ for(const [name,size] of JSON.parse(text(plain.subarray(4,4+head)))){files[name]=plain.subarray(at,at+size);at+=size}
+ return files
+}
+// Берём часть сайта из памяти браузера, если она не менялась. Иначе качаем.
+async function part(inner,pack,moved){
+ const old=await box.get(pack.name);
+ if(old?.hash===pack.hash)try{const files=await unpack(inner,pack,old.data);moved(pack.size);return {files}}catch{}
+ const data=await pull(pack,moved);
+ try{return {files:await unpack(inner,pack,data),data,pack}}
+ catch{const again=await pull(pack,()=>{},'&t='+Date.now());return {files:await unpack(inner,pack,again),data:again,pack}}
+}
+const link=(name,data)=>URL.createObjectURL(new Blob([data],{type:types[name.split('.').pop()]||'application/octet-stream'}));
+/* Ставит страницу сайта на место этой. */
+function start(files){
+ const FILES=window.FILES={},code={};
+ for(const [name,data] of Object.entries(files))if(/\.(js|css|html)$/.test(name))code[name]=text(data);else FILES[name]=link(name,data);
+ const page=new DOMParser().parseFromString(code['index.html'],'text/html');
+ // В ссылке с ключом может стоять страница, которую надо открыть: #k=пароль&to=/ratings
+ dropKey();opened=true;
+ for(const l of page.querySelectorAll('link[rel=stylesheet]')){const s=document.createElement('style');s.textContent=code[l.getAttribute('href')].replace(/url\((["']?)([\w./-]+)\1\)/g,(all,q,path)=>FILES[path]?`url(${FILES[path]})`:all);document.head.append(s)}
+ for(const l of document.querySelectorAll('link[rel=stylesheet]'))l.remove();
+ const names=[...page.querySelectorAll('script[src]')].map(s=>s.getAttribute('src'));
+ document.body.className='';document.body.replaceChildren(...[...page.body.childNodes].map(n=>document.importNode(n,true)));
+ for(const name of names){const s=document.createElement('script');s.async=false;s.src=link(name,code[name]+'\n//# sourceURL='+name);document.head.append(s)}
+}
+async function unlock(k,site){
+ const inner=await siteKey(k,site);if(!inner)return false;
+ const now=site.packs.filter(p=>!p.later),total=now.reduce((n,p)=>n+p.size,0),bar=$('.bar i');let got=0;
+ note('');say('');document.body.className='work';
+ // Из памяти сайт открывается мгновенно, полоску и слова показываем, только если правда качаем.
+ const slow=[setTimeout(()=>{say('Наряжаем ёлку, это пара секунд.');$('.bar').hidden=false},250),setTimeout(()=>say('Интернет медленный, но мы почти.'),9000)];
+ const parts=await Promise.all(now.map(p=>part(inner,p,n=>{got+=n;bar.style.width=Math.max(4,100*got/total)+'%'}))).finally(()=>slow.forEach(clearTimeout));
+ start(Object.assign({},...parts.map(p=>p.files)));
+ (async()=>{
+  await key.put(k);for(const p of parts)if(p.data)await box.put(p.pack.name,{hash:p.pack.hash,data:p.data});await box.put('site',site);
+  // Музыка тяжёлая, её докачиваем, когда сайт уже открыт.
+  for(const pack of site.packs.filter(p=>p.later)){
+   await wait(1200);const p=await part(inner,pack,()=>{});for(const [name,data] of Object.entries(p.files))window.FILES[name]=link(name,data);
+   dispatchEvent(new Event('files'));if(p.data)await box.put(pack.name,{hash:pack.hash,data:p.data})
+  }
+ })().catch(()=>{});
+ return true
+}
+function dropKey(){if(location.hash.startsWith('#k='))history.replaceState(null,'',root.pathname+'#'+(location.hash.split('&to=')[1]||'/'))}
+const ask=()=>{document.body.className='';$('.bar').hidden=true;$('#pass').disabled=$('form button').disabled=false;say('Сайт для своих. Введи пароль, и праздник откроется.')};
+function failed(){
+ document.body.className='work';$('.bar').hidden=true;say('Сайт не скачался.');note('Проверь интернет. Если он работает, попробуй другую сеть или включи VPN.');$('#again').hidden=false
+}
+async function info(){
+ for(let i=0;;i++){
+  const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),8000);
+  try{const r=await fetch(new URL('site.json',root),{cache:'no-store',signal:stop.signal});if(!r.ok)throw 0;return await r.json()}catch{if(i>1)return null;await wait(600)}finally{clearTimeout(timer)}
+ }
 }
 (async()=>{
- let site;try{site=await (await fetch(new URL('site.json',root),{cache:'no-store'})).json()}catch{note('Нет связи. Обнови страницу, когда появится интернет.');return}
+ // Раньше сайт раздавал фоновый процесс браузера. На телефонах он терял фотографии, поэтому убираем его.
+ try{navigator.serviceWorker?.getRegistrations().then(l=>l.forEach(r=>r.unregister())).catch(()=>{});window.caches?.delete('rewind-open').catch(()=>{})}catch{}
+ $('#again').onclick=()=>location.reload();
+ const hello=setTimeout(()=>say('Открываем…'),900),old=await box.get('site'),asked=info();
+ // Вышла ли новая версия, ждём недолго: без сети открываем то, что уже скачано.
+ const site=(old?await Promise.race([asked,wait(2500)]):await asked)||old;clearTimeout(hello);
+ if(!site){failed();return}
  const form=$('#form'),pass=$('#pass');
  form.onsubmit=async e=>{
   e.preventDefault();if(!pass.value.trim())return;
   note('');pass.disabled=form.querySelector('button').disabled=true;
   try{
    if(await unlock(await fromPassword(pass.value,site),site))return;
-   pass.disabled=form.querySelector('button').disabled=false;note('Пароль не подошёл. Проверь раскладку: слова латиницей, через дефис.');form.classList.remove('shake');void form.offsetWidth;form.classList.add('shake');pass.select()
-  }catch(x){failed(x)}
+   ask();note('Пароль не подошёл. Проверь раскладку: слова латиницей, через дефис.');form.classList.remove('shake');void form.offsetWidth;form.classList.add('shake');pass.select()
+  }catch(x){console.error(x);failed()}
  };
- // Только что открыли, а страница снова эта: браузер не даёт работать хранилищу. По кругу не ходим.
- let again=0;try{again=Date.now()-Number(sessionStorage.getItem('rewind-opened')||0);sessionStorage.removeItem('rewind-opened')}catch{}
- if(again&&again<15000){failed(Error('no-worker'));return}
  // Ссылка с ключом открывает сайт сама. Иначе пробуем ключ, который остался с прошлого раза.
- const linked=location.hash.startsWith('#k=')?decodeURIComponent(location.hash.slice(3).split('&to=')[0]):'';
+ const linked=location.hash.startsWith('#k=')?decodeURIComponent(location.hash.slice(3).split('&to=')[0]):'';let why='';
  try{
-  if(linked){if(await unlock(await fromPassword(linked,site),site))return;note('Ссылка устарела. Попроси новую или введи пароль.')}
-  const key=await saved();if(key){if(await unlock(key,site))return;await forget();await caches.delete(BOX);if(!linked)note('Пароль сменили, введи новый.')}
- }catch(x){failed(x);return}
- pass.focus()
+  const saved=await key.get();
+  if(saved){if(await unlock(saved,site))return;await key.drop();why='Пароль сменили, введи новый.'}
+  if(linked){if(await unlock(await fromPassword(linked,site),site))return;why='Ссылка устарела. Попроси новую или введи пароль.'}
+ }catch(x){console.error(x);failed();return}
+ ask();note(why);pass.focus()
 })();
-// Ссылку с ключом вставили в эту же вкладку.
-addEventListener('hashchange',()=>{if(location.hash.startsWith('#k='))location.reload()});
+// Ссылку с ключом вставили в эту же вкладку: до входа пробуем её, после входа просто убираем ключ из адреса.
+addEventListener('hashchange',()=>{if(!location.hash.startsWith('#k='))return;if(opened)dropKey();else location.reload()});
+})();
