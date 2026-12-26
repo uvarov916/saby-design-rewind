@@ -42,7 +42,8 @@ async function unlock(key,site){
   await box.put(new URL('open/'+name,root),new Response(new Uint8Array(plain,at,size),{headers:{'Content-Type':types[name.split('.').pop()]||'application/octet-stream','Content-Length':String(size)}}));at+=size
  }
  await save(key);await box.put(new URL('open/version',root),new Response(site.version));
- const hash=location.hash.startsWith('#k=')?'#/':location.hash;
+ // В ссылке с ключом может стоять страница, которую надо открыть: #k=пароль&to=/ratings
+ const hash=location.hash.startsWith('#k=')?'#'+(location.hash.split('&to=')[1]||'/'):location.hash;
  try{sessionStorage.setItem('rewind-opened',Date.now())}catch{}
  history.replaceState(null,'',root.pathname+hash);location.reload();return true
 }
@@ -65,7 +66,7 @@ function failed(e){
  let again=0;try{again=Date.now()-Number(sessionStorage.getItem('rewind-opened')||0);sessionStorage.removeItem('rewind-opened')}catch{}
  if(again&&again<15000){failed(Error('no-worker'));return}
  // Ссылка с ключом открывает сайт сама. Иначе пробуем ключ, который остался с прошлого раза.
- const linked=location.hash.startsWith('#k=')?decodeURIComponent(location.hash.slice(3)):'';
+ const linked=location.hash.startsWith('#k=')?decodeURIComponent(location.hash.slice(3).split('&to=')[0]):'';
  try{
   if(linked){if(await unlock(await fromPassword(linked,site),site))return;note('Ссылка устарела. Попроси новую или введи пароль.')}
   const key=await saved();if(key){if(await unlock(key,site))return;await forget();await caches.delete(BOX);if(!linked)note('Пароль сменили, введи новый.')}
