@@ -72,3 +72,5 @@ function failed(e){
  }catch(x){failed(x);return}
  pass.focus()
 })();
+// Ссылку с ключом вставили в эту же вкладку.
+addEventListener('hashchange',()=>{if(location.hash.startsWith('#k='))location.reload()});
