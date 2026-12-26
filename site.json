@@ -1,0 +1,13 @@
+{
+ "version": "3bf440d6d71a",
+ "size": 5183404,
+ "parts": [
+  "part1.bin",
+  "part2.bin"
+ ],
+ "salt": "ltvQOXjjLxxLkN42mklfKg==",
+ "rounds": 1000000,
+ "iv": "GaBXO3Lv0AsCrTLs",
+ "key": "bc/VeaKX8140dxHAhdtr/VX1SFKsXcxDxZIgPER9WrRK620OAMT6552Ayu+uZFY+",
+ "keyIv": "Y0b/ucW75TVdh9bA"
+}
