@@ -10,6 +10,10 @@ const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)),text=b=>new TextDecod
 const clean=s=>s.trim().toLowerCase().replace(/[\s_–—-]+/g,'-');
 const say=t=>{$('#say').textContent=t},note=t=>{$('#note').textContent=t};
 let opened=false;
+// Тема та же, что выбрана на самом сайте, а в первый раз как в системе.
+let shade='';try{shade=localStorage.getItem('rewind-theme')||''}catch{}
+document.documentElement.dataset.theme=shade||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');
+if(document.documentElement.dataset.theme==='dark')$('meta[name=theme-color]').content='#141b22';
 
 /* Память браузера. Ключ хранится так, что прочитать его обратно нельзя, а сайт лежит зашифрованным. */
 const base=(name,store,mode,act)=>new Promise((ok,no)=>{
@@ -113,7 +117,7 @@ async function unlock(k,site){
   await key.put(k);for(const p of parts)if(p.data)await box.put(p.pack.name,{hash:p.pack.hash,data:p.data});await box.put('site',site);
   // Музыка тяжёлая, её докачиваем, когда сайт уже открыт.
   for(const pack of site.packs.filter(p=>p.later)){
-   await wait(1200);const p=await part(inner,pack,()=>{});for(const [name,data] of Object.entries(p.files))window.FILES[name]=link(name,data);
+   await wait(150);const p=await part(inner,pack,()=>{});for(const [name,data] of Object.entries(p.files))window.FILES[name]=link(name,data);
    dispatchEvent(new Event('files'));if(p.data)await box.put(pack.name,{hash:pack.hash,data:p.data})
   }
  })().catch(()=>{});
