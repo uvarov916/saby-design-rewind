@@ -27,11 +27,17 @@ const box={get:n=>soft(base('rewind-box','f','readonly',s=>s.get(n))),put:(n,v)=
 
 async function fromPassword(word,site){
  const raw=await crypto.subtle.importKey('raw',new TextEncoder().encode(clean(word)),'PBKDF2',false,['deriveKey']);
- return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:bytes(site.salt),iterations:site.rounds},raw,{name:'AES-GCM',length:256},false,['decrypt'])
+ return {k:await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:bytes(site.salt),iterations:site.rounds},raw,{name:'AES-GCM',length:256},false,['decrypt'])}
 }
-// Верный ли пароль, видно сразу: им закрыт ключ от сайта.
-async function siteKey(k,site){
- try{return await crypto.subtle.importKey('raw',await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(site.keyIv)},k,bytes(site.key)),'AES-GCM',false,['decrypt'])}catch{return null}
+// Личная ссылка: из кода получаются ключ и метка человека. Метка говорит сайту, кто пришёл.
+async function fromCode(code,site){
+ const raw=await crypto.subtle.importKey('raw',new TextEncoder().encode(code.toLowerCase().replace(/[^a-z0-9]/g,'')),'PBKDF2',false,['deriveBits']);
+ const all=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:bytes(site.salt),iterations:site.rounds},raw,384));
+ return {k:await crypto.subtle.importKey('raw',all.slice(0,32),'AES-GCM',false,['decrypt']),who:Array.from(all.slice(32),x=>x.toString(16).padStart(2,'0')).join('')}
+}
+// Верный ли пароль, видно сразу: им закрыт ключ от сайта. У каждой личной ссылки ключ закрыт отдельно.
+async function siteKey({k,who},site){
+ try{const [iv,shut]=who?site.people[who]:[site.keyIv,site.key];return await crypto.subtle.importKey('raw',await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(iv)},k,bytes(shut)),'AES-GCM',false,['decrypt'])}catch{return null}
 }
 /* Скачивание. Если связь замолчала, соединяемся заново и продолжаем с того же места. */
 async function pull(pack,moved,fresh=''){
@@ -105,8 +111,9 @@ function start(files){
  document.body.className='';document.body.replaceChildren(...[...page.body.childNodes].map(n=>document.importNode(n,true)));
  for(const name of names){const s=document.createElement('script');s.async=false;s.src=link(name,code[name]+'\n//# sourceURL='+name);document.head.append(s)}
 }
-async function unlock(k,site){
+async function unlock(k,site,fresh=false){
  const inner=await siteKey(k,site);if(!inner)return false;
+ window.ENTRY={id:k.who||'',fresh};
  const now=site.packs.filter(p=>!p.later),total=now.reduce((n,p)=>n+p.size,0),bar=$('.bar i');let got=0;
  note('');say('');document.body.className='work';
  // Из памяти сайт открывается мгновенно, полоску и слова показываем, только если правда качаем.
@@ -123,7 +130,8 @@ async function unlock(k,site){
  })().catch(()=>{});
  return true
 }
-function dropKey(){if(location.hash.startsWith('#k='))history.replaceState(null,'',root.pathname+'#'+(location.hash.split('&to=')[1]||'/'))}
+const carries=()=>/^#(k|me)=/.test(location.hash);
+function dropKey(){if(carries())history.replaceState(null,'',root.pathname+'#'+(location.hash.split('&to=')[1]||'/'))}
 const ask=()=>{document.body.className='';$('.bar').hidden=true;$('#pass').disabled=$('form button').disabled=false;say('Сайт для своих. Введи пароль, и праздник откроется.')};
 function failed(){
  document.body.className='work';$('.bar').hidden=true;say('Сайт не скачался.');note('Проверь интернет. Если он работает, попробуй другую сеть или включи VPN.');$('#again').hidden=false
@@ -152,14 +160,16 @@ async function info(){
   }catch(x){console.error(x);failed()}
  };
  // Ссылка с ключом открывает сайт сама. Иначе пробуем ключ, который остался с прошлого раза.
- const linked=location.hash.startsWith('#k=')?decodeURIComponent(location.hash.slice(3).split('&to=')[0]):'';let why='';
+ // Личную ссылку пробуем первой, даже если сайт уже открывали: по ней видно, кто пришёл.
+ const [,kind,linked='']=location.hash.split('&to=')[0].match(/^#(k|me)=(.*)$/)?.map(decodeURIComponent)||[];let why='';
  try{
-  const saved=await key.get();
+  if(kind==='me'){say('Узнаём тебя…');if(await unlock(await fromCode(linked,site),site,true))return;why='Эта личная ссылка не подошла. Попроси новую у Ивана.'}
+  let saved=await key.get();if(saved&&!saved.k)saved={k:saved};
   if(saved){if(await unlock(saved,site))return;await key.drop();why='Пароль сменили, введи новый.'}
-  if(linked){if(await unlock(await fromPassword(linked,site),site))return;why='Ссылка устарела. Попроси новую или введи пароль.'}
+  if(kind==='k'&&linked){if(await unlock(await fromPassword(linked,site),site))return;why='Ссылка устарела. Попроси новую или введи пароль.'}
  }catch(x){console.error(x);failed();return}
  ask();note(why);pass.focus()
 })();
 // Ссылку с ключом вставили в эту же вкладку: до входа пробуем её, после входа просто убираем ключ из адреса.
-addEventListener('hashchange',()=>{if(!location.hash.startsWith('#k='))return;if(opened)dropKey();else location.reload()});
+addEventListener('hashchange',()=>{if(!carries())return;if(opened&&location.hash.startsWith('#k='))dropKey();else location.reload()});
 })();
