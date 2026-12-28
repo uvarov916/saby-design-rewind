@@ -118,6 +118,12 @@ function start(files){
  document.body.className='';document.body.replaceChildren(...[...page.body.childNodes].map(n=>document.importNode(n,true)));
  for(const name of names){const s=document.createElement('script');s.async=false;s.src=link(name,code[name]+'\n//# sourceURL='+name);document.head.append(s)}
 }
+// Ссылка коллеги открывает сайт, но свою личную в памяти не вытесняет: в следующий раз человек снова войдёт как он сам.
+async function keep(k,site){
+ let mine='';try{mine=localStorage.getItem('rewind-mark')||''}catch{}
+ if(mine&&mine!==k.who&&site.people?.[mine]&&(await key.get())?.who===mine)return;
+ await key.put(k)
+}
 async function unlock(k,site,fresh=false){
  const inner=await siteKey(k,site);if(!inner)return false;
  window.ENTRY={id:k.who||'',token:k.token||'',fresh};
@@ -128,7 +134,7 @@ async function unlock(k,site,fresh=false){
  const parts=await Promise.all(now.map(p=>part(inner,p,n=>{got+=n;bar.style.width=Math.max(4,100*got/total)+'%'}))).finally(()=>slow.forEach(clearTimeout));
  start(Object.assign({},...parts.map(p=>p.files)));
  (async()=>{
-  await key.put(k);for(const p of parts)if(p.data)await box.put(p.pack.name,{hash:p.pack.hash,data:p.data});await box.put('site',site);
+  await keep(k,site);for(const p of parts)if(p.data)await box.put(p.pack.name,{hash:p.pack.hash,data:p.data});await box.put('site',site);
   // Музыка тяжёлая, её докачиваем, когда сайт уже открыт.
   for(const pack of site.packs.filter(p=>p.later)){
    await wait(150);const p=await part(inner,pack,()=>{});for(const [name,data] of Object.entries(p.files))window.FILES[name]=link(name,data);
@@ -137,9 +143,11 @@ async function unlock(k,site,fresh=false){
  })().catch(()=>{});
  return true
 }
+// Без связи сайт открылся по старой записи, а ссылку за это время отключили: закрываем.
+async function gone(k,now){if(!now||await siteKey(k,now))return;await key.drop();await box.put('site',now);history.replaceState(null,'',root.pathname+'#me=0');location.reload()}
 const carries=()=>/^#(k|me)=/.test(location.hash);
 function dropKey(){if(carries())history.replaceState(null,'',root.pathname+'#'+(location.hash.split('&to=')[1]||'/'))}
-const ask=()=>{document.body.className='';$('.bar').hidden=true;$('#pass').disabled=$('form button').disabled=false;say('Сайт для своих. Введи пароль, и праздник откроется.')};
+const ask=()=>{document.body.className='';$('.bar').hidden=true;$('#pass').disabled=$('form button').disabled=false;say('Сайт для своих. Открой свою личную ссылку, и праздник начнётся.')};
 function failed(){
  document.body.className='work';$('.bar').hidden=true;say('Сайт не скачался.');note('Проверь интернет. Если он работает, попробуй другую сеть или включи VPN.');$('#again').hidden=false
 }
@@ -170,10 +178,10 @@ async function info(){
  // Личную ссылку пробуем первой, даже если сайт уже открывали: по ней видно, кто пришёл.
  const [,kind,linked='']=location.hash.split('&to=')[0].match(/^#(k|me)=(.*)$/)?.map(s=>{try{return decodeURIComponent(s)}catch{return ''}})||[];let why='';
  try{
-  if(kind==='me'){say('Узнаём тебя…');if(linked&&await unlock(await fromCode(linked,site),site,true))return;ask();note('Эта личная ссылка не подошла. Проверь, что скопировал её целиком, или попроси новую у Ивана.');return}
+  if(kind==='me'){say('Узнаём тебя…');if(linked&&await unlock(await fromCode(linked,site),site,true))return;ask();note('Эта ссылка больше не работает. Новую, личную, ищи в сообщениях от Ивана в Saby.');return}
   let saved=await key.get();if(saved&&!saved.k)saved={k:saved};
-  if(saved){if(await unlock(saved,site))return;await key.drop();why='Пароль сменили, введи новый.'}
-  if(kind==='k'&&linked){if(await unlock(await fromPassword(linked,site),site))return;why='Ссылка устарела. Попроси новую или введи пароль.'}
+  if(saved){if(await unlock(saved,site)){if(site===old)asked.then(now=>gone(saved,now));return}await key.drop();why='Старая ссылка больше не работает. Новую, личную, ищи в сообщениях от Ивана в Saby.'}
+  if(kind==='k'&&linked){if(await unlock(await fromPassword(linked,site),site))return;why='Старая ссылка больше не работает. Новую, личную, ищи в сообщениях от Ивана в Saby.'}
  }catch(x){console.error(x);failed();return}
  ask();note(why);pass.focus()
 })();
