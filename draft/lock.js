@@ -168,9 +168,9 @@ async function info(){
  };
  // Ссылка с ключом открывает сайт сама. Иначе пробуем ключ, который остался с прошлого раза.
  // Личную ссылку пробуем первой, даже если сайт уже открывали: по ней видно, кто пришёл.
- const [,kind,linked='']=location.hash.split('&to=')[0].match(/^#(k|me)=(.*)$/)?.map(decodeURIComponent)||[];let why='';
+ const [,kind,linked='']=location.hash.split('&to=')[0].match(/^#(k|me)=(.*)$/)?.map(s=>{try{return decodeURIComponent(s)}catch{return ''}})||[];let why='';
  try{
-  if(kind==='me'){say('Узнаём тебя…');if(await unlock(await fromCode(linked,site),site,true))return;why='Эта личная ссылка не подошла. Попроси новую у Ивана.'}
+  if(kind==='me'){say('Узнаём тебя…');if(linked&&await unlock(await fromCode(linked,site),site,true))return;ask();note('Эта личная ссылка не подошла. Проверь, что скопировал её целиком, или попроси новую у Ивана.');return}
   let saved=await key.get();if(saved&&!saved.k)saved={k:saved};
   if(saved){if(await unlock(saved,site))return;await key.drop();why='Пароль сменили, введи новый.'}
   if(kind==='k'&&linked){if(await unlock(await fromPassword(linked,site),site))return;why='Ссылка устарела. Попроси новую или введи пароль.'}
